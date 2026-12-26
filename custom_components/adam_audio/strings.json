@@ -1,0 +1,40 @@
+{
+  "config": {
+    "flow_title": "{name}",
+    "step": {
+      "user": {
+        "title": "Add ADAM Audio speaker",
+        "description": "These speakers were found on your network.",
+        "data": {
+          "device": "Speaker"
+        }
+      },
+      "manual": {
+        "title": "Add ADAM Audio speaker by IP",
+        "description": "No new speakers were found automatically. Enter the speaker's IP address.",
+        "data": {
+          "host": "Host",
+          "port": "Port"
+        }
+      },
+      "zeroconf_confirm": {
+        "title": "ADAM Audio speaker found",
+        "description": "Add {model} \"{name}\" at {host}?"
+      }
+    },
+    "error": {
+      "cannot_connect": "The speaker did not answer on AES70 (UDP port 49494)."
+    },
+    "abort": {
+      "already_configured": "This speaker is already configured.",
+      "cannot_connect": "The speaker did not answer on AES70 (UDP port 49494)."
+    }
+  },
+  "entity": {
+    "switch": {
+      "power": {
+        "name": "Power"
+      }
+    }
+  }
+}
