@@ -60,15 +60,7 @@ The speakers only speak OCP.1 over **UDP** (TCP 49494 is closed). The session is
 with a KeepAlive every second (3 s timeout), the same as the official app; commands
 are retransmitted until answered.
 
-## Development
-
-`poc/` holds the exploration tools. They need `pip install -r poc/requirements.txt`
-(aes70py, used with a UDP transport added in `poc/udp_connection.py`):
-
-- `discover.py <ip>`: dump the full AES70 object tree with current values.
-- `power.py status|on|off <ip> [<ip>…]`: sleep/wake from the command line.
-- `decode_pcap.py <file.pcap>`: decode OCP.1 traffic captured with
-  `sudo tcpdump -i en0 -w out.pcap udp port 49494`.
-- `test_client.py`, `test_notify.py`: exercise the integration's client without Home Assistant.
-- `sleep_probe.py`, `wake_cause.py`, `hold_test.py`: the experiments that found the
-  A Control app was re-waking the speakers.
+The object numbers were found by walking the device tree with
+[aes70py](https://aes70py.org/) (plus a UDP transport), and the official app's
+traffic was compared by capturing it with `tcpdump -w out.pcap udp port 49494`:
+it sends exactly the same `SetPosition` on the Sleep switch.
