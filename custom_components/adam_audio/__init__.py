@@ -8,6 +8,7 @@ from homeassistant.exceptions import ConfigEntryNotReady
 
 from .aseries import ASeriesSpeaker
 from .oca import DEFAULT_PORT, OcaError
+from .resolve import make_resolver
 
 PLATFORMS: list[Platform] = [Platform.SWITCH]
 
@@ -15,7 +16,9 @@ type AdamAudioConfigEntry = ConfigEntry[ASeriesSpeaker]
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: AdamAudioConfigEntry) -> bool:
-    speaker = ASeriesSpeaker(entry.data[CONF_HOST], entry.data.get(CONF_PORT, DEFAULT_PORT))
+    speaker = ASeriesSpeaker(
+        entry.data[CONF_HOST], entry.data.get(CONF_PORT, DEFAULT_PORT), resolver=make_resolver(hass)
+    )
     try:
         await speaker.start()
     except OcaError as err:

@@ -13,7 +13,10 @@ Tested with two A7V on Home Assistant 2026.12.3.
   front LED pulses slowly green while asleep).
 - Local push: one AES70 session per speaker stays open and subscribes to changes, so
   sleep/wake done from the app or elsewhere shows up in Home Assistant immediately.
-- Follows DHCP address changes through rediscovery.
+- Speakers are stored by mDNS name (`ASeries-xxxxxx.local`), not IP. The name is
+  resolved through Home Assistant's zeroconf on every (re)connect, so DHCP address
+  changes are followed. Entries added by IP are switched to the mDNS name automatically
+  when the speaker is discovered.
 - No Python dependencies; the minimal OCP.1-over-UDP client is in `oca.py`.
 
 ## Installation
@@ -31,14 +34,18 @@ Copy `custom_components/adam_audio` into `<config>/custom_components/` and resta
 
 Discovered speakers appear under *Settings → Devices & services*; click *Add*.
 Alternatively use *Add integration → ADAM Audio A Series*: it scans the network and
-lists the speakers that are not set up yet. Entering an IP address is only needed when
-none are found (for example when mDNS does not reach Home Assistant).
+lists the speakers that are not set up yet. Entering an address (mDNS name or IP) is only
+needed when none are found (for example when mDNS does not reach Home Assistant).
 
 Home Assistant must reach the speakers on **UDP 49494**. For discovery it must also see
 mDNS on the same network. With Home Assistant in a container or Kubernetes, that means
 host networking or an mDNS reflector; otherwise add speakers by IP.
 
 ## Known limitations
+
+- **Each speaker accepts only two control sessions at a time.** Home Assistant keeps one
+  open permanently, so one more controller (the A Control app, or a setup flow probing
+  the speaker) can connect. A third gets no answer until a slot frees up.
 
 - **Do not keep the A Control desktop app running alongside Home Assistant.** While it is
   open it pushes its own sleep state back to the speakers about 3 s after any change made

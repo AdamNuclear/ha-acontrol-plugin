@@ -4,16 +4,16 @@
     "step": {
       "user": {
         "title": "Add ADAM Audio speaker",
-        "description": "These speakers were found on your network.",
+        "description": "These speakers were found on your network. They are stored by mDNS name, so IP address changes are followed.",
         "data": {
           "device": "Speaker"
         }
       },
       "manual": {
-        "title": "Add ADAM Audio speaker by IP",
-        "description": "No new speakers were found automatically. Enter the speaker's IP address.",
+        "title": "Add ADAM Audio speaker manually",
+        "description": "No new speakers were found automatically. Enter the speaker's mDNS name (for example ASeries-481382.local) or IP address. An IP is replaced by the mDNS name when it resolves.",
         "data": {
-          "host": "Host",
+          "host": "Host (mDNS name or IP)",
           "port": "Port"
         }
       },

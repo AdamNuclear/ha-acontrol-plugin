@@ -2,7 +2,11 @@
 
 - zeroconf: Home Assistant discovers `_oca._udp` ASeries-* services by itself.
 - user: "Add integration" scans the network and offers the speakers found that
-  are not configured yet; manual IP entry is only a fallback.
+  are not configured yet; manual entry is only a fallback.
+
+Entries store the speaker's mDNS hostname (e.g. "ASeries-481382.local") rather
+than its IP, so DHCP changes do not break them; the name is resolved on every
+connect (see resolve.py).
 """
 from __future__ import annotations
 
@@ -22,6 +26,7 @@ from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
 from .aseries import ASeriesSpeaker, DeviceInfo
 from .const import DOMAIN
 from .oca import DEFAULT_PORT, OcaError
+from .resolve import is_mdns_name, make_resolver
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -32,14 +37,21 @@ CONF_DEVICE = "device"
 MANUAL = "manual"
 
 
+def _hostname(server: str | None) -> str | None:
+    """'ASeries-481382.local.' -> 'ASeries-481382.local'."""
+    return server.rstrip(".") if server else None
+
+
 class AdamAudioConfigFlow(ConfigFlow, domain=DOMAIN):
     VERSION = 1
 
     def __init__(self) -> None:
         self._host: str | None = None
+        self._address: str | None = None
         self._port: int = DEFAULT_PORT
         self._info: DeviceInfo | None = None
-        self._found: dict[str, tuple[str, int, DeviceInfo]] = {}
+        # serial -> (host to store, current IP, port, info)
+        self._found: dict[str, tuple[str, str, int, DeviceInfo]] = {}
 
     # --- user initiated ----------------------------------------------------------
 
@@ -48,7 +60,7 @@ class AdamAudioConfigFlow(ConfigFlow, domain=DOMAIN):
             choice = user_input[CONF_DEVICE]
             if choice == MANUAL:
                 return await self.async_step_manual()
-            host, port, info = self._found[choice]
+            host, _, port, info = self._found[choice]
             await self.async_set_unique_id(info.serial, raise_on_progress=False)
             self._abort_if_unique_id_configured()
             return self._create(info, host, port)
@@ -58,10 +70,12 @@ class AdamAudioConfigFlow(ConfigFlow, domain=DOMAIN):
             return await self.async_step_manual()
 
         options = {
-            serial: f"{info.name} ({info.model}, {host})"
-            for serial, (host, _, info) in sorted(self._found.items(), key=lambda kv: kv[1][2].name)
+            serial: f"{info.name} ({info.model}, {host}, {address})"
+            for serial, (host, address, _, info) in sorted(
+                self._found.items(), key=lambda kv: kv[1][3].name
+            )
         }
-        options[MANUAL] = "Enter IP address manually"
+        options[MANUAL] = "Enter address manually"
         return self.async_show_form(
             step_id="user",
             data_schema=vol.Schema({vol.Required(CONF_DEVICE): vol.In(options)}),
@@ -72,12 +86,15 @@ class AdamAudioConfigFlow(ConfigFlow, domain=DOMAIN):
         if user_input is not None:
             host = user_input[CONF_HOST].strip()
             port = user_input.get(CONF_PORT, DEFAULT_PORT)
+            resolver = make_resolver(self.hass)
             try:
-                info = await ASeriesSpeaker.probe(host, port)
-            except (OcaError, OSError) as err:
+                address = await resolver(host)
+                info = await ASeriesSpeaker.probe(address, port)
+            except (OcaError, OSError, LookupError) as err:
                 _LOGGER.debug("Probe of %s failed: %s", host, err)
                 errors["base"] = "cannot_connect"
             else:
+                host = await self._prefer_mdns_name(host, address, info)
                 await self.async_set_unique_id(info.serial, raise_on_progress=False)
                 self._abort_if_unique_id_configured(updates={CONF_HOST: host, CONF_PORT: port})
                 return self._create(info, host, port)
@@ -93,7 +110,19 @@ class AdamAudioConfigFlow(ConfigFlow, domain=DOMAIN):
             errors=errors,
         )
 
-    async def _scan(self) -> dict[str, tuple[str, int, DeviceInfo]]:
+    async def _prefer_mdns_name(self, host: str, address: str, info: DeviceInfo) -> str:
+        """If an IP was entered, store the speaker's mDNS name instead when it resolves to that IP."""
+        if is_mdns_name(host) or not info.network_name:
+            return host
+        candidate = f"{info.network_name}.local"
+        try:
+            if await make_resolver(self.hass)(candidate) == address:
+                return candidate
+        except (OSError, LookupError):
+            pass
+        return host
+
+    async def _scan(self) -> dict[str, tuple[str, str, int, DeviceInfo]]:
         """Browse mDNS for A-Series speakers and probe the unconfigured ones."""
         aiozc = await zeroconf.async_get_async_instance(self.hass)
         names: set[str] = set()
@@ -110,45 +139,64 @@ class AdamAudioConfigFlow(ConfigFlow, domain=DOMAIN):
         finally:
             await browser.async_cancel()
 
-        async def resolve(name: str) -> tuple[str, int] | None:
-            info = AsyncServiceInfo(SERVICE_TYPE, name)
-            if not await info.async_request(aiozc.zeroconf, 3000):
-                return None
-            addresses = info.parsed_addresses(IPVersion.V4Only)
-            return (addresses[0], info.port or DEFAULT_PORT) if addresses else None
-
         configured = self._async_current_ids(include_ignore=False)
+        configured_hosts = self._configured_hosts()
 
-        async def probe(name: str) -> tuple[str, int, DeviceInfo] | None:
-            target = await resolve(name)
-            if target is None:
+        async def probe(name: str) -> tuple[str, str, int, DeviceInfo] | None:
+            si = AsyncServiceInfo(SERVICE_TYPE, name)
+            if not await si.async_request(aiozc.zeroconf, 3000):
+                return None
+            addresses = si.parsed_addresses(IPVersion.V4Only)
+            if not addresses:
+                return None
+            address, port = addresses[0], si.port or DEFAULT_PORT
+            hostname = _hostname(si.server)
+            # Speakers accept only two sessions; don't spend one on a speaker we already have.
+            if address in configured_hosts or (hostname and hostname.lower() in configured_hosts):
                 return None
             try:
-                info = await ASeriesSpeaker.probe(*target)
+                info = await ASeriesSpeaker.probe(address, port)
             except (OcaError, OSError) as err:
-                _LOGGER.debug("Probe of %s at %s failed: %s", name, target[0], err)
+                _LOGGER.debug("Probe of %s at %s failed: %s", name, address, err)
                 return None
-            return None if info.serial in configured else (*target, info)
+            if info.serial in configured:
+                return None
+            return (hostname or address, address, port, info)
 
         results = await asyncio.gather(*(probe(n) for n in names))
-        _LOGGER.debug("Scan found %s, unconfigured: %s", sorted(names), [r[2].name for r in results if r])
-        return {r[2].serial: r for r in results if r}
+        _LOGGER.debug("Scan found %s, unconfigured: %s", sorted(names), [r[3].name for r in results if r])
+        return {r[3].serial: r for r in results if r}
 
     # --- zeroconf discovery --------------------------------------------------------
 
     async def async_step_zeroconf(self, discovery_info: ZeroconfServiceInfo) -> ConfigFlowResult:
-        host = str(discovery_info.ip_address)
+        address = str(discovery_info.ip_address)
+        host = _hostname(discovery_info.hostname) or address
         port = discovery_info.port or DEFAULT_PORT
+
+        # Known speaker: settle it without connecting (speakers accept only two
+        # sessions, and Home Assistant already holds one). Entries still stored
+        # by IP are switched to the mDNS name.
+        for entry in self._async_current_entries(include_ignore=False):
+            stored = str(entry.data.get(CONF_HOST, "")).lower()
+            if stored in (host.lower(), address):
+                if stored != host.lower():
+                    self.hass.config_entries.async_update_entry(
+                        entry, data={**entry.data, CONF_HOST: host, CONF_PORT: port}
+                    )
+                    self.hass.config_entries.async_schedule_reload(entry.entry_id)
+                return self.async_abort(reason="already_configured")
+
         try:
-            info = await ASeriesSpeaker.probe(host, port)
+            info = await ASeriesSpeaker.probe(address, port)
         except (OcaError, OSError):
             return self.async_abort(reason="cannot_connect")
 
         await self.async_set_unique_id(info.serial)
-        # Already set up: just follow a changed IP address.
+        # Already set up: switch it to the mDNS name (e.g. entries added by IP).
         self._abort_if_unique_id_configured(updates={CONF_HOST: host, CONF_PORT: port})
 
-        self._host, self._port, self._info = host, port, info
+        self._host, self._address, self._port, self._info = host, address, port, info
         self.context["title_placeholders"] = {"name": info.name}
         return await self.async_step_zeroconf_confirm()
 
@@ -167,6 +215,12 @@ class AdamAudioConfigFlow(ConfigFlow, domain=DOMAIN):
                 "host": self._host,
             },
         )
+
+    def _configured_hosts(self) -> set[str]:
+        return {
+            str(e.data.get(CONF_HOST, "")).lower()
+            for e in self._async_current_entries(include_ignore=False)
+        }
 
     def _create(self, info: DeviceInfo, host: str, port: int) -> ConfigFlowResult:
         return self.async_create_entry(

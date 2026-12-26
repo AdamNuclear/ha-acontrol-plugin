@@ -248,6 +248,11 @@ class OcaClient:
         ]
 
     async def close(self) -> None:
+        # UDP has no "goodbye": the device keeps the session (and A-Series speakers
+        # only allow two) until three keepalive periods pass. Announcing a 1 s
+        # keepalive right before going quiet makes it drop the session at once.
+        if self._transport is not None and not self._closed:
+            self._send(encode_keepalive(1))
         self._closed = True
         for t in self._tasks:
             t.cancel()

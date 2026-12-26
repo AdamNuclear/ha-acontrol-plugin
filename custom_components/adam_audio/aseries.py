@@ -8,7 +8,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import struct
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 from .oca import (
@@ -38,6 +38,10 @@ DM_GET_MODEL_DESCRIPTION = (3, 6)
 
 EVENT_PROPERTY_CHANGED = (1, 1)
 
+# Async callable turning a configured host (IP or mDNS name) into an IP address;
+# raises OSError/LookupError when it cannot.
+Resolver = Callable[[str], Awaitable[str]]
+
 RECONNECT_MIN = 2.0
 RECONNECT_MAX = 60.0
 
@@ -60,9 +64,15 @@ class ASeriesSpeaker:
     availability change.
     """
 
-    def __init__(self, host: str, port: int = DEFAULT_PORT) -> None:
+    def __init__(
+        self, host: str, port: int = DEFAULT_PORT, resolver: Resolver | None = None
+    ) -> None:
+        # `host` is what was configured (mDNS name such as "ASeries-481382.local",
+        # or an IP); `address` is the IP it last resolved to.
         self.host = host
         self.port = port
+        self.address: str | None = None
+        self._resolver = resolver
         self.info: DeviceInfo | None = None
         self.asleep: bool | None = None
         self._client: OcaClient | None = None
@@ -83,9 +93,12 @@ class ASeriesSpeaker:
     # --- one-shot helpers (config flow) -------------------------------------
 
     @classmethod
-    async def probe(cls, host: str, port: int = DEFAULT_PORT) -> DeviceInfo:
+    async def probe(
+        cls, host: str, port: int = DEFAULT_PORT, resolver: Resolver | None = None
+    ) -> DeviceInfo:
         """Connect, read the device identity, disconnect."""
-        client = OcaClient(host, port)
+        address = await resolver(host) if resolver else host
+        client = OcaClient(address, port)
         await client.connect()
         try:
             return await cls._read_info(client)
@@ -120,12 +133,6 @@ class ASeriesSpeaker:
             await self._client.close()
             self._client = None
         self._connected.clear()
-
-    def set_host(self, host: str) -> None:
-        """Point the session at a new address (DHCP change); reconnects."""
-        if host != self.host:
-            self.host = host
-            self._lost.set()
 
     # --- control ---------------------------------------------------------------
 
@@ -168,7 +175,13 @@ class ASeriesSpeaker:
     async def _run(self) -> None:
         delay = RECONNECT_MIN
         while not self._stopping:
-            client = OcaClient(self.host, self.port)
+            address = await self._resolve()
+            if address is None:
+                _LOGGER.debug("%s: cannot resolve (retry in %.0fs)", self.host, delay)
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, RECONNECT_MAX)
+                continue
+            client = OcaClient(address, self.port)
             self._lost.clear()
             client.on_disconnect(self._lost.set)
             client.on_notification(self._on_notification)
@@ -188,7 +201,8 @@ class ASeriesSpeaker:
                 continue
 
             delay = RECONNECT_MIN
-            _LOGGER.info("Connected to ADAM Audio speaker at %s", self.host)
+            self.address = address
+            _LOGGER.info("Connected to ADAM Audio speaker %s (%s)", self.host, address)
             self._connected.set()
             self._notify()
 
@@ -199,6 +213,20 @@ class ASeriesSpeaker:
             self._client = None
             await client.close()
             self._notify()
+
+    async def _resolve(self) -> str | None:
+        """Resolve the configured host on every (re)connect, so DHCP changes are followed.
+
+        Falls back to the last address that worked if resolution fails.
+        """
+        if self._resolver is None:
+            return self.host
+        try:
+            return await self._resolver(self.host)
+        except (OSError, LookupError) as err:
+            if self.address:
+                _LOGGER.debug("%s: resolve failed (%s), using last address %s", self.host, err, self.address)
+            return self.address
 
     @staticmethod
     async def _read_info(client: OcaClient) -> DeviceInfo:
