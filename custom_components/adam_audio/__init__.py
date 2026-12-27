@@ -10,7 +10,7 @@ from .aseries import ASeriesSpeaker
 from .oca import DEFAULT_PORT, OcaError
 from .resolve import make_resolver
 
-PLATFORMS: list[Platform] = [Platform.SWITCH]
+PLATFORMS: list[Platform] = [Platform.BUTTON, Platform.NUMBER, Platform.SELECT, Platform.SWITCH]
 
 type AdamAudioConfigEntry = ConfigEntry[ASeriesSpeaker]
 

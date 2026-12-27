@@ -24,6 +24,29 @@ _LOGGER = logging.getLogger(__name__)
 
 # OcaSwitch "Globals Block/Config Block/Sleep": position 0 = awake, 1 = sleep.
 ONO_SLEEP = 50528364
+# OcaSwitch "Globals Block/DSP Block/Voicing Select": 0 = Pure, 1 = UNR,
+# 2 = Ext (Sonarworks SoundID profile stored on the speaker; "EXT" on the rear panel).
+ONO_VOICING = 50397289
+# OcaSwitch "Input Block/Input Select": 0 = RCA (unbalanced), 1 = XLR (balanced).
+ONO_INPUT = 16842763
+# OcaSwitch "Outputs Block/Output Mode": positions 1..5. A Control's mute sets 5 and
+# unmute sets 1 (front LED flashes red while muted); 2..4 are not known.
+ONO_OUTPUT_MODE = 33619989
+OUTPUT_MODE_NORMAL = 1
+OUTPUT_MODE_MUTED = 5
+# OcaInt8Actuators "Globals Block/DSP Block/EQ ...": the room adaptation filters of
+# A Control's basic adaptation, in steps (0 = flat). Ranges as reported by an A7V,
+# with the gain per the A Series manual (4.1): bass -2..+1 (2 dB/step, -4..+2 dB),
+# desk -2..0 (2 dB/step, -4..0 dB), presence -1..+1 (1 dB/step), treble -1..+1 (1.5 dB/step).
+ONO_EQ_BASS = 50397285
+ONO_EQ_DESK = 50397286
+ONO_EQ_PRESENCE = 50397287
+ONO_EQ_TREBLE = 50397288
+# OcaUint8Actuator "Globals Block/DSP Block/Delay": 0..100 in 0.1 ms steps (0..10 ms).
+ONO_DELAY = 50397283
+# OcaInt8Actuator "Globals Block/Identify Block/Identify": a trigger. Setting 1 makes
+# the front LED blink for a while; the setting reads back 0 right away.
+ONO_IDENTIFY = 50593804
 # OcaStringActuator "Globals Block/Identify Block/Device Name" (user-set name, e.g. "ASeries-left").
 ONO_DEVICE_NAME = 50593843
 
@@ -32,11 +55,34 @@ SWITCH_GET_POSITION = (4, 1)
 SWITCH_SET_POSITION = (4, 2)
 SWITCH_PROP_POSITION = (4, 1)
 STRING_ACTUATOR_GET_SETTING = (5, 1)
+# Basic actuators (OcaInt8Actuator, OcaUint8Actuator, ...) share these ids.
+ACTUATOR_GET_SETTING = (5, 1)  # -> setting, min, max
+ACTUATOR_SET_SETTING = (5, 2)
+ACTUATOR_PROP_SETTING = (5, 1)
 DM_GET_SERIAL = (3, 3)
 DM_GET_DEVICE_NAME = (3, 4)  # network name, e.g. "ASeries-481382"
 DM_GET_MODEL_DESCRIPTION = (3, 6)
 
 EVENT_PROPERTY_CHANGED = (1, 1)
+
+# Switches whose position is read on connect and followed through notifications.
+TRACKED_SWITCHES = (ONO_SLEEP, ONO_VOICING, ONO_INPUT, ONO_OUTPUT_MODE)
+# Basic actuators read (with their range) on connect and followed through
+# notifications, with the struct format of their value: b = int8, B = uint8.
+TRACKED_ACTUATORS = {
+    ONO_EQ_BASS: "b",
+    ONO_EQ_DESK: "b",
+    ONO_EQ_PRESENCE: "b",
+    ONO_EQ_TREBLE: "b",
+    ONO_DELAY: "B",
+}
+
+VOICING_PURE = 0
+VOICING_UNR = 1
+VOICING_EXT = 2
+
+INPUT_RCA = 0
+INPUT_XLR = 1
 
 # Async callable turning a configured host (IP or mDNS name) into an IP address;
 # raises OSError/LookupError when it cannot.
@@ -57,7 +103,8 @@ class DeviceInfo:
 
 
 class ASeriesSpeaker:
-    """Keeps one AES70 session to a speaker open and tracks its sleep state.
+    """Keeps one AES70 session to a speaker open and tracks its switches (sleep, voicing, input, mute) and
+    actuator settings (room adaptation EQ, delay).
 
     Call `start()` once; the session then reconnects by itself. Listeners
     registered with `add_listener` are called on every state or
@@ -74,7 +121,13 @@ class ASeriesSpeaker:
         self.address: str | None = None
         self._resolver = resolver
         self.info: DeviceInfo | None = None
-        self.asleep: bool | None = None
+        # Last known position of each tracked switch, by ONo.
+        self.positions: dict[int, int] = {}
+        # Output mode to restore on unmute.
+        self._unmuted_output_mode = OUTPUT_MODE_NORMAL
+        # Last known raw setting and (min, max) range of each tracked actuator, by ONo.
+        self.settings: dict[int, int] = {}
+        self.ranges: dict[int, tuple[int, int]] = {}
         self._client: OcaClient | None = None
         self._listeners: list[Callable[[], None]] = []
         self._runner: asyncio.Task | None = None
@@ -85,6 +138,16 @@ class ASeriesSpeaker:
     @property
     def available(self) -> bool:
         return self._connected.is_set()
+
+    @property
+    def asleep(self) -> bool | None:
+        pos = self.positions.get(ONO_SLEEP)
+        return None if pos is None else pos == 1
+
+    @property
+    def muted(self) -> bool | None:
+        pos = self.positions.get(ONO_OUTPUT_MODE)
+        return None if pos is None else pos == OUTPUT_MODE_MUTED
 
     def add_listener(self, cb: Callable[[], None]) -> Callable[[], None]:
         self._listeners.append(cb)
@@ -137,15 +200,34 @@ class ASeriesSpeaker:
     # --- control ---------------------------------------------------------------
 
     async def set_asleep(self, asleep: bool) -> None:
-        client = self._require_client()
-        await client.call(ONO_SLEEP, *SWITCH_SET_POSITION, enc_u16(1 if asleep else 0))
-        # The notification will confirm; set optimistically so the UI is snappy.
-        self._set_state(asleep)
+        await self.set_switch(ONO_SLEEP, 1 if asleep else 0)
+
+    async def set_muted(self, muted: bool) -> None:
+        await self.set_switch(
+            ONO_OUTPUT_MODE, OUTPUT_MODE_MUTED if muted else self._unmuted_output_mode
+        )
 
     async def refresh(self) -> None:
         client = self._require_client()
-        r = await client.call(ONO_SLEEP, *SWITCH_GET_POSITION)
-        self._set_state(r.u16() == 1)
+        for ono in TRACKED_SWITCHES:
+            r = await client.call(ono, *SWITCH_GET_POSITION)
+            self._set_position(ono, r.u16())
+        for ono, fmt in TRACKED_ACTUATORS.items():
+            r = await client.call(ono, *ACTUATOR_GET_SETTING)
+            value, lo, hi = struct.unpack_from("!" + fmt * 3, r.data, r.pos)
+            self.ranges[ono] = (lo, hi)
+            self._set_setting(ono, value)
+
+    async def set_setting(self, ono: int, value: int) -> None:
+        """Set one of TRACKED_ACTUATORS (raw value); the speaker refuses values outside its range."""
+        client = self._require_client()
+        await client.call(ono, *ACTUATOR_SET_SETTING, struct.pack("!" + TRACKED_ACTUATORS[ono], value))
+        self._set_setting(ono, value)
+
+    async def identify(self) -> None:
+        """Blink the front LED."""
+        client = self._require_client()
+        await client.call(ONO_IDENTIFY, *ACTUATOR_SET_SETTING, struct.pack("!b", 1))
 
     # --- internals ------------------------------------------------------------
 
@@ -158,19 +240,36 @@ class ASeriesSpeaker:
         for cb in list(self._listeners):
             cb()
 
-    def _set_state(self, asleep: bool) -> None:
-        if asleep != self.asleep:
-            self.asleep = asleep
+    async def set_switch(self, ono: int, position: int) -> None:
+        """Set the position of one of TRACKED_SWITCHES."""
+        client = self._require_client()
+        await client.call(ono, *SWITCH_SET_POSITION, enc_u16(position))
+        # The notification will confirm; set optimistically so the UI is snappy.
+        self._set_position(ono, position)
+
+    def _set_position(self, ono: int, position: int) -> None:
+        if ono == ONO_OUTPUT_MODE and position != OUTPUT_MODE_MUTED:
+            self._unmuted_output_mode = position
+        if self.positions.get(ono) != position:
+            self.positions[ono] = position
+            self._notify()
+
+    def _set_setting(self, ono: int, value: int) -> None:
+        if self.settings.get(ono) != value:
+            self.settings[ono] = value
             self._notify()
 
     def _on_notification(self, n: Notification) -> None:
-        if n.emitter != ONO_SLEEP or (n.event_level, n.event_index) != EVENT_PROPERTY_CHANGED:
+        if (n.event_level, n.event_index) != EVENT_PROPERTY_CHANGED:
             return
         # PropertyChanged data: property id (u16, u16), new value, change type (u8).
-        level, index = struct.unpack_from("!HH", n.data, 0)
-        if (level, index) == SWITCH_PROP_POSITION:
+        prop = struct.unpack_from("!HH", n.data, 0)
+        if n.emitter in TRACKED_SWITCHES and prop == SWITCH_PROP_POSITION:
             (pos,) = struct.unpack_from("!H", n.data, 4)
-            self._set_state(pos == 1)
+            self._set_position(n.emitter, pos)
+        elif n.emitter in TRACKED_ACTUATORS and prop == ACTUATOR_PROP_SETTING:
+            (value,) = struct.unpack_from("!" + TRACKED_ACTUATORS[n.emitter], n.data, 4)
+            self._set_setting(n.emitter, value)
 
     async def _run(self) -> None:
         delay = RECONNECT_MIN
@@ -189,7 +288,8 @@ class ASeriesSpeaker:
                 await client.connect()
                 if self.info is None:
                     self.info = await self._read_info(client)
-                await client.subscribe_property_changes(ONO_SLEEP)
+                for ono in (*TRACKED_SWITCHES, *TRACKED_ACTUATORS):
+                    await client.subscribe_property_changes(ono)
                 self._client = client
                 await self.refresh()
             except (OcaError, OSError) as err:

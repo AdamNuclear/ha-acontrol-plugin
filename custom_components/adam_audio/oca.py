@@ -99,6 +99,11 @@ class Reader:
         self.pos += 2
         return v
 
+    def i8(self) -> int:
+        (v,) = struct.unpack_from("!b", self.data, self.pos)
+        self.pos += 1
+        return v
+
     def i16(self) -> int:
         (v,) = struct.unpack_from("!h", self.data, self.pos)
         self.pos += 2

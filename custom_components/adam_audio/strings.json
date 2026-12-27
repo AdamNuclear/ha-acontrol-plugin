@@ -34,6 +34,43 @@
     "switch": {
       "power": {
         "name": "Power"
+      },
+      "mute": {
+        "name": "Mute"
+      }
+    },
+    "select": {
+      "voicing": {
+        "name": "Voicing",
+        "state": {
+          "pure": "Pure",
+          "unr": "UNR",
+          "ext": "Ext (Sonarworks)"
+        }
+      },
+      "input": {
+        "name": "Input",
+        "state": {
+          "rca": "RCA",
+          "xlr": "XLR"
+        }
+      }
+    },
+    "number": {
+      "eq_bass": {
+        "name": "Adaptation bass"
+      },
+      "eq_desk": {
+        "name": "Adaptation desk"
+      },
+      "eq_presence": {
+        "name": "Adaptation presence"
+      },
+      "eq_treble": {
+        "name": "Adaptation treble"
+      },
+      "delay": {
+        "name": "Delay"
       }
     }
   }

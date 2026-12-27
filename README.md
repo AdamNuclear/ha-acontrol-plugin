@@ -11,8 +11,17 @@ Tested with two A7V on Home Assistant 2026.12.3.
 - Automatic discovery: speakers announce `_oca._udp` over mDNS as `ASeries-xxxxxx`.
 - **Power** switch per speaker: on = awake, off = sleep (the speaker's network standby;
   front LED pulses slowly green while asleep).
+- **Mute** switch per speaker (front LED flashes red while muted).
+- **Voicing** select per speaker: Pure, UNR or Ext (Sonarworks SoundID, marked EXT on
+  the rear panel). Ext only selects the profile already stored on the speaker.
+- **Input** select per speaker: RCA or XLR.
+- **Room adaptation** numbers per speaker, as in A Control's basic adaptation and the
+  rear panel: Bass (+2/0/-2/-4 dB), Desk (0/-2/-4 dB), Presence (+1/0/-1 dB), Treble
+  (+1.5/0/-1.5 dB). Ranges are read from the speaker.
+- **Delay** per speaker: 0–10 ms in 0.1 ms steps.
+- **Identify** button per speaker: blinks the front LED (A Control's locate).
 - Local push: one AES70 session per speaker stays open and subscribes to changes, so
-  sleep/wake done from the app or elsewhere shows up in Home Assistant immediately.
+  sleep/wake, mute, voicing, input and room adaptation and delay changes done from the app or elsewhere show up in Home Assistant immediately.
 - Speakers are stored by mDNS name (`ASeries-xxxxxx.local`), not IP. The name is
   resolved through Home Assistant's zeroconf on every (re)connect, so DHCP address
   changes are followed. Entries added by IP are switched to the mDNS name automatically
@@ -50,15 +59,20 @@ host networking or an mDNS reflector; otherwise add speakers by IP.
 - **Do not keep the A Control desktop app running alongside Home Assistant.** While it is
   open it pushes its own sleep state back to the speakers about 3 s after any change made
   by another controller, so a "turn off" from Home Assistant gets undone.
-- Only power for now. The speakers also expose input gain, input select, voicing,
-  EQ (bass/desk/presence/treble), delay, LED brightness and identify, which are candidates
-  for `number`/`select` entities.
+- Uploading Sonarworks profiles or ADV (advanced EQ) settings is not supported; use
+  A Control for that. Input gain and LED brightness are not exposed yet.
 
 ## How it works
 
 | Object | ONo | Class | Use |
 |---|---|---|---|
 | `Globals Block/Config Block/Sleep` | 50528364 | OcaSwitch | position 0 = awake, 1 = sleep |
+| `Outputs Block/Output Mode` | 33619989 | OcaSwitch | 1 = normal, 5 = muted (2..4 unknown) |
+| `Globals Block/DSP Block/Voicing Select` | 50397289 | OcaSwitch | position 0 = Pure, 1 = UNR, 2 = Ext (Sonarworks) |
+| `Input Block/Input Select` | 16842763 | OcaSwitch | position 0 = RCA, 1 = XLR |
+| `Globals Block/DSP Block/EQ Bass`, `EQ Desk`, `EQ Presence`, `EQ Treble` | 50397285–50397288 | OcaInt8Actuator | room adaptation in steps, 0 = flat (dB per step: bass/desk 2, presence 1, treble 1.5) |
+| `Globals Block/DSP Block/Delay` | 50397283 | OcaUint8Actuator | 0..100 = 0..10 ms (0.1 ms steps) |
+| `Globals Block/Identify Block/Identify` | 50593804 | OcaInt8Actuator | set 1 to blink the front LED (reads back 0) |
 | `Globals Block/Identify Block/Device Name` | 50593843 | OcaStringActuator | user-set name (e.g. `ASeries-left`) |
 | Device manager | 1 | OcaDeviceManager | serial number, model, network name |
 | Subscription manager | 4 | OcaSubscriptionManager | PropertyChanged subscription |

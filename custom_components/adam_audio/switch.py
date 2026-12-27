@@ -1,4 +1,4 @@
-"""Power switch: on = awake, off = sleep (the speaker's network standby)."""
+"""Switches: power (on = awake, off = sleep, the speaker's network standby) and mute."""
 from __future__ import annotations
 
 from typing import Any
@@ -18,7 +18,8 @@ async def async_setup_entry(
     entry: AdamAudioConfigEntry,
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
-    async_add_entities([AdamAudioPowerSwitch(entry.runtime_data)])
+    speaker = entry.runtime_data
+    async_add_entities([AdamAudioPowerSwitch(speaker), AdamAudioMuteSwitch(speaker)])
 
 
 class AdamAudioPowerSwitch(AdamAudioEntity, SwitchEntity):
@@ -45,3 +46,27 @@ class AdamAudioPowerSwitch(AdamAudioEntity, SwitchEntity):
             await self.speaker.set_asleep(asleep)
         except OcaError as err:
             raise HomeAssistantError(f"Could not switch {self.speaker.host}: {err}") from err
+
+
+class AdamAudioMuteSwitch(AdamAudioEntity, SwitchEntity):
+    _attr_translation_key = "mute"
+    _attr_device_class = SwitchDeviceClass.SWITCH
+
+    def __init__(self, speaker) -> None:
+        super().__init__(speaker, "mute")
+
+    @property
+    def is_on(self) -> bool | None:
+        return self.speaker.muted
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        await self._set_muted(True)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        await self._set_muted(False)
+
+    async def _set_muted(self, muted: bool) -> None:
+        try:
+            await self.speaker.set_muted(muted)
+        except OcaError as err:
+            raise HomeAssistantError(f"Could not set mute on {self.speaker.host}: {err}") from err
