@@ -6,13 +6,14 @@ from homeassistant.helpers.entity import Entity
 
 from .aseries import ASeriesSpeaker
 from .const import DOMAIN
+from .pair import SpeakerPair
 
 
 class AdamAudioEntity(Entity):
     _attr_has_entity_name = True
     _attr_should_poll = False
 
-    def __init__(self, speaker: ASeriesSpeaker, key: str) -> None:
+    def __init__(self, speaker: ASeriesSpeaker | SpeakerPair, key: str) -> None:
         self.speaker = speaker
         info = speaker.info
         assert info is not None  # filled in before the first successful connect
@@ -22,8 +23,9 @@ class AdamAudioEntity(Entity):
             name=info.name,
             manufacturer=info.manufacturer,
             model=info.model,
-            hw_version=info.hw_version,
-            serial_number=info.serial,
+            hw_version=info.hw_version or None,
+            # A pair's "serial" is its unique id, not a device serial number.
+            serial_number=None if isinstance(speaker, SpeakerPair) else info.serial,
         )
 
     @property

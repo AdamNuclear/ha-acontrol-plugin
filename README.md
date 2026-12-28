@@ -20,6 +20,8 @@ Tested with two A7V on Home Assistant 2026.12.3.
   (+1.5/0/-1.5 dB). Ranges are read from the speaker.
 - **Delay** per speaker: 0–10 ms in 0.1 ms steps.
 - **Identify** button per speaker: blinks the front LED (A Control's locate).
+- **Speaker pair**: an optional virtual device that controls two speakers together
+  (every control above, applied to both at once). See *Speaker pair* below.
 - Local push: one AES70 session per speaker stays open and subscribes to changes, so
   sleep/wake, mute, voicing, input and room adaptation and delay changes done from the app or elsewhere show up in Home Assistant immediately.
 - Speakers are stored by mDNS name (`ASeries-xxxxxx.local`), not IP. The name is
@@ -49,6 +51,20 @@ needed when none are found (for example when mDNS does not reach Home Assistant)
 Home Assistant must reach the speakers on **UDP 49494**. For discovery it must also see
 mDNS on the same network. With Home Assistant in a container or Kubernetes, that means
 host networking or an mDNS reflector; otherwise add speakers by IP.
+
+### Speaker pair
+
+With two or more speakers set up, *Add integration → ADAM Audio A Series* offers
+*Create a speaker pair*: pick two speakers (and optionally a name). The pair is its own
+device with the same controls (power, mute, voicing, input, room adaptation, delay,
+identify); each change is sent to both speakers at once.
+
+- A control shows a value only while both speakers agree; if they differ (for example
+  after changing one speaker on its own or in A Control) it shows as unknown until set
+  from the pair again.
+- The pair is unavailable while either speaker is offline or not set up.
+- It opens no extra AES70 sessions; it uses the speakers' existing ones.
+- The speakers keep their own devices, for per-speaker settings.
 
 ## Known limitations
 

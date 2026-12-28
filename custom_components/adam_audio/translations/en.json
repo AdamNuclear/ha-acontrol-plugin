@@ -3,6 +3,13 @@
     "flow_title": "{name}",
     "step": {
       "user": {
+        "title": "ADAM Audio",
+        "menu_options": {
+          "speaker": "Add a speaker",
+          "pair": "Create a speaker pair (control two speakers together)"
+        }
+      },
+      "speaker": {
         "title": "Add ADAM Audio speaker",
         "description": "These speakers were found on your network. They are stored by mDNS name, so IP address changes are followed.",
         "data": {
@@ -17,16 +24,26 @@
           "port": "Port"
         }
       },
+      "pair": {
+        "title": "Create a speaker pair",
+        "description": "The pair is a separate device whose controls change both speakers at once. A value shows as unknown while the two speakers differ. The speakers keep their own devices.",
+        "data": {
+          "first": "First speaker",
+          "second": "Second speaker",
+          "name": "Name (optional)"
+        }
+      },
       "zeroconf_confirm": {
         "title": "ADAM Audio speaker found",
         "description": "Add {model} \"{name}\" at {host}?"
       }
     },
     "error": {
-      "cannot_connect": "The speaker did not answer on AES70 (UDP port 49494)."
+      "cannot_connect": "The speaker did not answer on AES70 (UDP port 49494).",
+      "same_speaker": "Choose two different speakers."
     },
     "abort": {
-      "already_configured": "This speaker is already configured.",
+      "already_configured": "This speaker or pair is already configured.",
       "cannot_connect": "The speaker did not answer on AES70 (UDP port 49494)."
     }
   },

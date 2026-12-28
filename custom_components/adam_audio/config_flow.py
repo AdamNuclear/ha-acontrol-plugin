@@ -2,7 +2,9 @@
 
 - zeroconf: Home Assistant discovers `_oca._udp` ASeries-* services by itself.
 - user: "Add integration" scans the network and offers the speakers found that
-  are not configured yet; manual entry is only a fallback.
+  are not configured yet; manual entry is only a fallback. Once two or more
+  speakers are configured it first asks whether to add a speaker or create a
+  pair (a virtual device controlling two speakers together, see pair.py).
 
 Entries store the speaker's mDNS hostname (e.g. "ASeries-481382.local") rather
 than its IP, so DHCP changes do not break them; the name is resolved on every
@@ -25,6 +27,7 @@ from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
 
 from .aseries import ASeriesSpeaker, DeviceInfo
 from .const import DOMAIN
+from .pair import CONF_MODEL, CONF_SPEAKERS
 from .oca import DEFAULT_PORT, OcaError
 from .resolve import is_mdns_name, make_resolver
 
@@ -34,6 +37,8 @@ SERVICE_TYPE = "_oca._udp.local."
 NAME_PREFIX = "aseries-"
 BROWSE_SECONDS = 3
 CONF_DEVICE = "device"
+CONF_FIRST = "first"
+CONF_SECOND = "second"
 MANUAL = "manual"
 
 
@@ -56,6 +61,11 @@ class AdamAudioConfigFlow(ConfigFlow, domain=DOMAIN):
     # --- user initiated ----------------------------------------------------------
 
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        if len(self._speaker_entries()) >= 2:
+            return self.async_show_menu(step_id="user", menu_options=["speaker", "pair"])
+        return await self.async_step_speaker()
+
+    async def async_step_speaker(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         if user_input is not None:
             choice = user_input[CONF_DEVICE]
             if choice == MANUAL:
@@ -77,8 +87,44 @@ class AdamAudioConfigFlow(ConfigFlow, domain=DOMAIN):
         }
         options[MANUAL] = "Enter address manually"
         return self.async_show_form(
-            step_id="user",
+            step_id="speaker",
             data_schema=vol.Schema({vol.Required(CONF_DEVICE): vol.In(options)}),
+        )
+
+    async def async_step_pair(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        speakers = {e.unique_id: e for e in self._speaker_entries()}
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            first, second = user_input[CONF_FIRST], user_input[CONF_SECOND]
+            if first == second:
+                errors["base"] = "same_speaker"
+            else:
+                serials = sorted((first, second))
+                await self.async_set_unique_id(f"pair_{serials[0]}_{serials[1]}", raise_on_progress=False)
+                self._abort_if_unique_id_configured()
+                a, b = speakers[first], speakers[second]
+                model = next(
+                    (e.runtime_data.info.model for e in (a, b)
+                     if isinstance(getattr(e, "runtime_data", None), ASeriesSpeaker) and e.runtime_data.info),
+                    "",
+                )
+                return self.async_create_entry(
+                    title=user_input.get("name") or f"{model} pair".strip(),
+                    data={CONF_SPEAKERS: serials, CONF_MODEL: model},
+                )
+
+        options = {uid: e.title for uid, e in sorted(speakers.items(), key=lambda kv: kv[1].title)}
+        ids = list(options)
+        return self.async_show_form(
+            step_id="pair",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_FIRST, default=ids[0]): vol.In(options),
+                    vol.Required(CONF_SECOND, default=ids[1]): vol.In(options),
+                    vol.Optional("name"): str,
+                }
+            ),
+            errors=errors,
         )
 
     async def async_step_manual(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
@@ -215,6 +261,12 @@ class AdamAudioConfigFlow(ConfigFlow, domain=DOMAIN):
                 "host": self._host,
             },
         )
+
+    def _speaker_entries(self) -> list:
+        return [
+            e for e in self._async_current_entries(include_ignore=False)
+            if CONF_HOST in e.data and e.unique_id
+        ]
 
     def _configured_hosts(self) -> set[str]:
         return {
