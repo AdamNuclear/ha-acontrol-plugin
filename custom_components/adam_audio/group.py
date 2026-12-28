@@ -1,13 +1,14 @@
-"""A speaker pair: one virtual device that controls two configured speakers together.
+"""A speaker group: one virtual device that controls two or more configured speakers together.
 
-`SpeakerPair` offers the same interface the entities use on `ASeriesSpeaker`
+Useful for a stereo pair as well as surround (e.g. Dolby Atmos) setups.
+`SpeakerGroup` offers the same interface the entities use on `ASeriesSpeaker`
 (`available`, `positions`, `settings`, `ranges`, setters, `add_listener`), so
-every entity class works for a pair unchanged:
+every entity class works for a group unchanged:
 
-- a value is shown only when both speakers agree; otherwise it is unknown;
-- a change is sent to both speakers at once.
+- a value is shown only when all speakers agree; otherwise it is unknown;
+- a change is sent to all speakers at once.
 
-It holds no sessions of its own: it looks the two speaker config entries up on
+It holds no sessions of its own: it looks the member speaker config entries up on
 every use, so the speakers can load, reload or go offline in any order.
 """
 from __future__ import annotations
@@ -24,18 +25,18 @@ from .aseries import ONO_OUTPUT_MODE, ONO_SLEEP, OUTPUT_MODE_MUTED, ASeriesSpeak
 from .const import DOMAIN, SIGNAL_SPEAKER_UPDATE
 from .oca import OcaError
 
-CONF_SPEAKERS = "speakers"  # serial numbers (unique ids) of the two speaker entries
+CONF_SPEAKERS = "speakers"  # serial numbers (unique ids) of the member speaker entries
 CONF_MODEL = "model"
 
 
 def _common(values: list[Any]) -> Any:
-    """The value both speakers share, or None when they differ or one is unknown."""
+    """The value all speakers share, or None when they differ or one is unknown."""
     if not values or any(v is None for v in values) or len(set(values)) != 1:
         return None
     return values[0]
 
 
-class SpeakerPair:
+class SpeakerGroup:
     def __init__(self, hass: HomeAssistant, unique_id: str, name: str, serials: list[str], model: str) -> None:
         self._hass = hass
         self.serials = serials
@@ -44,13 +45,13 @@ class SpeakerPair:
             network_name="",
             name=name,
             manufacturer="ADAM Audio",
-            model=f"{model} pair",
+            model=f"{model} group".strip(),
             hw_version="",
         )
         self.host = name  # used in error messages
 
     def members(self) -> list[ASeriesSpeaker]:
-        """The loaded speakers of this pair (fewer than two while one is not set up)."""
+        """The loaded member speakers (fewer than configured while one is not set up)."""
         out = []
         for entry in self._hass.config_entries.async_entries(DOMAIN):
             if (
@@ -87,7 +88,7 @@ class SpeakerPair:
 
     @property
     def ranges(self) -> dict[int, tuple[int, int]]:
-        """Range both speakers accept (the overlap; identical for the same model)."""
+        """Range all speakers accept (the overlap; identical for the same model)."""
         members = self.members()
         if not members:
             return {}
@@ -107,31 +108,31 @@ class SpeakerPair:
         pos = self.positions.get(ONO_OUTPUT_MODE)
         return None if pos is None else pos == OUTPUT_MODE_MUTED
 
-    # --- control: same call on both speakers ------------------------------------------
+    # --- control: same call on all speakers ------------------------------------------
 
-    async def _on_both(self, call: Callable[[ASeriesSpeaker], Any]) -> None:
+    async def _on_all(self, call: Callable[[ASeriesSpeaker], Any]) -> None:
         members = self.members()
         if len(members) != len(self.serials):
-            raise OcaError(f"{self.host}: not all speakers of the pair are set up")
+            raise OcaError(f"{self.host}: not all speakers of the group are set up")
         results = await asyncio.gather(*(call(m) for m in members), return_exceptions=True)
         errors = [r for r in results if isinstance(r, BaseException)]
         if errors:
             raise OcaError(f"{self.host}: {'; '.join(str(e) for e in errors)}")
 
     async def set_asleep(self, asleep: bool) -> None:
-        await self._on_both(lambda m: m.set_asleep(asleep))
+        await self._on_all(lambda m: m.set_asleep(asleep))
 
     async def set_muted(self, muted: bool) -> None:
-        await self._on_both(lambda m: m.set_muted(muted))
+        await self._on_all(lambda m: m.set_muted(muted))
 
     async def set_switch(self, ono: int, position: int) -> None:
-        await self._on_both(lambda m: m.set_switch(ono, position))
+        await self._on_all(lambda m: m.set_switch(ono, position))
 
     async def set_setting(self, ono: int, value: int) -> None:
-        await self._on_both(lambda m: m.set_setting(ono, value))
+        await self._on_all(lambda m: m.set_setting(ono, value))
 
     async def identify(self) -> None:
-        await self._on_both(lambda m: m.identify())
+        await self._on_all(lambda m: m.identify())
 
     # --- updates --------------------------------------------------------------------
 
