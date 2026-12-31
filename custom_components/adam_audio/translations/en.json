@@ -3,6 +3,13 @@
     "flow_title": "{name}",
     "step": {
       "user": {
+        "title": "ADAM Audio",
+        "menu_options": {
+          "speaker": "Add a speaker",
+          "group": "Create a speaker group (control several speakers together)"
+        }
+      },
+      "speaker": {
         "title": "Add ADAM Audio speaker",
         "description": "These speakers were found on your network. They are stored by mDNS name, so IP address changes are followed.",
         "data": {
@@ -17,17 +24,42 @@
           "port": "Port"
         }
       },
+      "group": {
+        "title": "Create a speaker group",
+        "description": "Pick two or more speakers, for example a stereo pair or all speakers of a surround setup. The group is a separate device whose controls change all its speakers at once. A value shows as unknown while the speakers differ. The speakers keep their own devices.",
+        "data": {
+          "speakers": "Speakers",
+          "name": "Name (optional)"
+        }
+      },
       "zeroconf_confirm": {
         "title": "ADAM Audio speaker found",
         "description": "Add {model} \"{name}\" at {host}?"
       }
     },
     "error": {
-      "cannot_connect": "The speaker did not answer on AES70 (UDP port 49494)."
+      "cannot_connect": "The speaker did not answer on AES70 (UDP port 49494).",
+      "too_few_speakers": "Choose at least two speakers.",
+      "group_exists": "A group with exactly these speakers already exists."
     },
     "abort": {
       "already_configured": "This speaker is already configured.",
       "cannot_connect": "The speaker did not answer on AES70 (UDP port 49494)."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Speakers in this group",
+        "description": "Choose which speakers this group controls.",
+        "data": {
+          "speakers": "Speakers"
+        }
+      }
+    },
+    "error": {
+      "too_few_speakers": "Choose at least two speakers.",
+      "group_exists": "Another group with exactly these speakers already exists."
     }
   },
   "entity": {

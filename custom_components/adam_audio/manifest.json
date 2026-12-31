@@ -14,7 +14,7 @@
     "custom_components.adam_audio"
   ],
   "requirements": [],
-  "version": "0.6.2",
+  "version": "0.7.0-dev2",
   "zeroconf": [
     {
       "type": "_oca._udp.local.",

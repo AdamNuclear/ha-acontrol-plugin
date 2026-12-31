@@ -2,7 +2,10 @@
 
 - zeroconf: Home Assistant discovers `_oca._udp` ASeries-* services by itself.
 - user: "Add integration" scans the network and offers the speakers found that
-  are not configured yet; manual entry is only a fallback.
+  are not configured yet; manual entry is only a fallback. Once two or more
+  speakers are configured it first asks whether to add a speaker or create a
+  group (a virtual device controlling two or more speakers together, see group.py).
+- options (groups only): change which speakers belong to the group.
 
 Entries store the speaker's mDNS hostname (e.g. "ASeries-481382.local") rather
 than its IP, so DHCP changes do not break them; the name is resolved on every
@@ -12,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import uuid
 from typing import Any
 
 import voluptuous as vol
@@ -19,12 +23,20 @@ from zeroconf import IPVersion, ServiceStateChange, Zeroconf
 from zeroconf.asyncio import AsyncServiceBrowser, AsyncServiceInfo
 
 from homeassistant.components import zeroconf
-from homeassistant.config_entries import ConfigFlow, ConfigFlowResult
-from homeassistant.const import CONF_HOST, CONF_PORT
+from homeassistant.config_entries import ConfigEntry, ConfigFlow, ConfigFlowResult, OptionsFlowWithReload
+from homeassistant.const import CONF_HOST, CONF_NAME, CONF_PORT
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers.selector import (
+    SelectOptionDict,
+    SelectSelector,
+    SelectSelectorConfig,
+    SelectSelectorMode,
+)
 from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
 
 from .aseries import ASeriesSpeaker, DeviceInfo
 from .const import DOMAIN
+from .group import CONF_MODEL, CONF_SPEAKERS
 from .oca import DEFAULT_PORT, OcaError
 from .resolve import is_mdns_name, make_resolver
 
@@ -42,8 +54,59 @@ def _hostname(server: str | None) -> str | None:
     return server.rstrip(".") if server else None
 
 
+def _speaker_entries(hass: HomeAssistant) -> list[ConfigEntry]:
+    """Configured speakers (not groups, not ignored)."""
+    return [
+        e for e in hass.config_entries.async_entries(DOMAIN, include_ignore=False)
+        if CONF_HOST in e.data and e.unique_id
+    ]
+
+
+def _members_selector(hass: HomeAssistant) -> SelectSelector:
+    """Checkbox list of the configured speakers."""
+    options = [
+        SelectOptionDict(value=e.unique_id, label=e.title)
+        for e in sorted(_speaker_entries(hass), key=lambda e: e.title)
+    ]
+    return SelectSelector(SelectSelectorConfig(options=options, multiple=True, mode=SelectSelectorMode.LIST))
+
+
+def _validate_members(hass: HomeAssistant, members: list[str], exclude_entry_id: str | None = None) -> str | None:
+    """Error key for an invalid member selection, or None."""
+    if len(set(members)) < 2:
+        return "too_few_speakers"
+    for entry in hass.config_entries.async_entries(DOMAIN, include_ignore=False):
+        if CONF_SPEAKERS in entry.data and entry.entry_id != exclude_entry_id:
+            existing = entry.options.get(CONF_SPEAKERS, entry.data[CONF_SPEAKERS])
+            if set(existing) == set(members):
+                return "group_exists"
+    return None
+
+
+def _common_model(hass: HomeAssistant, members: list[str]) -> str:
+    """The members' model if they all share it (e.g. "A7V"), else "A Series"."""
+    models = {
+        e.runtime_data.info.model
+        for e in _speaker_entries(hass)
+        if e.unique_id in members
+        and isinstance(getattr(e, "runtime_data", None), ASeriesSpeaker)
+        and e.runtime_data.info
+    }
+    return models.pop() if len(models) == 1 else "A Series"
+
+
 class AdamAudioConfigFlow(ConfigFlow, domain=DOMAIN):
     VERSION = 1
+
+    @staticmethod
+    @callback
+    def async_get_options_flow(config_entry: ConfigEntry) -> GroupOptionsFlow:
+        return GroupOptionsFlow()
+
+    @classmethod
+    @callback
+    def async_supports_options_flow(cls, config_entry: ConfigEntry) -> bool:
+        return CONF_SPEAKERS in config_entry.data
 
     def __init__(self) -> None:
         self._host: str | None = None
@@ -56,6 +119,11 @@ class AdamAudioConfigFlow(ConfigFlow, domain=DOMAIN):
     # --- user initiated ----------------------------------------------------------
 
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        if len(_speaker_entries(self.hass)) >= 2:
+            return self.async_show_menu(step_id="user", menu_options=["speaker", "group"])
+        return await self.async_step_speaker()
+
+    async def async_step_speaker(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         if user_input is not None:
             choice = user_input[CONF_DEVICE]
             if choice == MANUAL:
@@ -77,8 +145,36 @@ class AdamAudioConfigFlow(ConfigFlow, domain=DOMAIN):
         }
         options[MANUAL] = "Enter address manually"
         return self.async_show_form(
-            step_id="user",
+            step_id="speaker",
             data_schema=vol.Schema({vol.Required(CONF_DEVICE): vol.In(options)}),
+        )
+
+    async def async_step_group(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            members = sorted(set(user_input[CONF_SPEAKERS]))
+            if error := _validate_members(self.hass, members):
+                errors["base"] = error
+            else:
+                await self.async_set_unique_id(f"group_{uuid.uuid4().hex}")
+                model = _common_model(self.hass, members)
+                return self.async_create_entry(
+                    title=user_input.get(CONF_NAME) or f"{model} group",
+                    data={CONF_SPEAKERS: members, CONF_MODEL: model},
+                )
+
+        return self.async_show_form(
+            step_id="group",
+            data_schema=self.add_suggested_values_to_schema(
+                vol.Schema(
+                    {
+                        vol.Required(CONF_SPEAKERS): _members_selector(self.hass),
+                        vol.Optional(CONF_NAME): str,
+                    }
+                ),
+                user_input,
+            ),
+            errors=errors,
         )
 
     async def async_step_manual(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
@@ -226,4 +322,28 @@ class AdamAudioConfigFlow(ConfigFlow, domain=DOMAIN):
         return self.async_create_entry(
             title=f"{info.model} {info.name}",
             data={CONF_HOST: host, CONF_PORT: port},
+        )
+
+
+class GroupOptionsFlow(OptionsFlowWithReload):
+    """Change the speakers of a group; the entry is reloaded afterwards."""
+
+    async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        errors: dict[str, str] = {}
+        entry = self.config_entry
+        if user_input is not None:
+            members = sorted(set(user_input[CONF_SPEAKERS]))
+            if error := _validate_members(self.hass, members, exclude_entry_id=entry.entry_id):
+                errors["base"] = error
+            else:
+                return self.async_create_entry(data={CONF_SPEAKERS: members})
+
+        current = entry.options.get(CONF_SPEAKERS, entry.data[CONF_SPEAKERS])
+        return self.async_show_form(
+            step_id="init",
+            data_schema=self.add_suggested_values_to_schema(
+                vol.Schema({vol.Required(CONF_SPEAKERS): _members_selector(self.hass)}),
+                user_input or {CONF_SPEAKERS: current},
+            ),
+            errors=errors,
         )
